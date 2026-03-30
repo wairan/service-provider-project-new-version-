@@ -62,9 +62,21 @@ def send_forgot_password_email(email):
     user = User.objects(email=email).first()
     if not user:
         return None
-    code = "123456"  # Hardcoded as per instructions
-    # send_verification_email(email, code)  # Commented out for now
-    return code
+    # Generate or send a verification code using utils helper (returns the code)
+    try:
+        code = send_verification_email(email)
+        return code
+    except Exception:
+        # Fall back to generating a code and logging if email fails
+        try:
+            code = generate_verification_code()
+            # store the code in-memory so reset flow can validate (send not attempted)
+            from utils import verification_codes
+            verification_codes[email] = code
+        except Exception:
+            code = None
+        print(f"[WARN] Failed to send forgot-password email to {email}")
+        return code
 
 # Reset password
 def reset_password(email, code_entered, real_code, new_password):
@@ -104,8 +116,14 @@ def update_profile(user_id, data, profile_picture_file=None):
                 public_id=f"user_{user_id}"
             )
             if cloudinary_response:
-                # Store the secure URL from Cloudinary
-                user.profile_pic_url = cloudinary_response['secure_url']
+                # upload_image_to_cloudinary currently returns a URL string (adapter returns dict internally)
+                if isinstance(cloudinary_response, str):
+                    user.profile_pic_url = cloudinary_response
+                elif isinstance(cloudinary_response, dict):
+                    # Fallback if future change returns dict
+                    user.profile_pic_url = cloudinary_response.get('url') or cloudinary_response.get('secure_url')
+                else:
+                    return None, "Unexpected Cloudinary response type"
             else:
                 return None, "Failed to upload profile picture"
         except Exception as e:

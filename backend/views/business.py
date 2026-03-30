@@ -68,9 +68,35 @@ def view_business(business_id):
     # gallery_urls is already populated by get_business_details from controller
     # No need to parse or manipulate it here
     
+    # Determine if current user is the owner; owners shouldn't be able to book their own services
+    is_owner_viewing = False
+    try:
+        if current_user.is_authenticated and business_details.get('owner_id') == getattr(current_user, 'user_id', None):
+            is_owner_viewing = True
+    except Exception:
+        pass
+
+    # If the business is inactive, hide it from public users (only owner or admin may view)
+    try:
+        if not business_details.get('is_active', True):
+            allowed = False
+            if current_user.is_authenticated:
+                if business_details.get('owner_id') == getattr(current_user, 'user_id', None):
+                    allowed = True
+                if getattr(current_user, 'role', None) == 'admin':
+                    allowed = True
+            if not allowed:
+                flash('Business not found', 'danger')
+                return redirect(url_for('home.index'))
+    except Exception:
+        # If anything goes wrong with visibility check, default to hiding the business
+        flash('Business not found', 'danger')
+        return redirect(url_for('home.index'))
+
     return render_template('business_detail.html', 
                          business=business_details, 
-                         services=services)
+                         services=services,
+                         is_owner_viewing=is_owner_viewing)
 
 
 @business_bp.route('/<business_id>/update', methods=['GET', 'POST'])
@@ -155,8 +181,11 @@ def deactivate_business(business_id):
         return redirect(url_for('business.view_business', business_id=business_id))
     
     try:
-        business_controller.deactivate_business(business_id)
-        flash('Business deactivated successfully', 'success')
+        updated = business_controller.deactivate_business(business_id)
+        if updated and getattr(updated, 'is_active', False):
+            flash('Business activated successfully', 'success')
+        else:
+            flash('Business deactivated successfully', 'success')
         return redirect(url_for('home.dashboard'))
     except Exception as e:
         flash(f'Error deactivating business: {str(e)}', 'danger')
@@ -190,7 +219,22 @@ def list_services(business_id):
     if not business:
         flash('Business not found', 'danger')
         return redirect(url_for('business.list_businesses'))
-    
+    # If the business is inactive, hide it from public users (only owner or admin may view)
+    try:
+        if not getattr(business, 'is_active', True):
+            allowed = False
+            if current_user.is_authenticated:
+                if getattr(business, 'owner_id', None) == getattr(current_user, 'user_id', None):
+                    allowed = True
+                if getattr(current_user, 'role', None) == 'admin':
+                    allowed = True
+            if not allowed:
+                flash('Business not found', 'danger')
+                return redirect(url_for('business.list_businesses'))
+    except Exception:
+        flash('Business not found', 'danger')
+        return redirect(url_for('business.list_businesses'))
+
     services = business_controller.get_services_by_business(business_id)
     return render_template('business/services.html', business=business, services=services)
 
@@ -217,7 +261,8 @@ def create_service(business_id):
         
         service = business_controller.create_service(business_id, data)
         flash(f'Service "{service.name}" created successfully!', 'success')
-        return redirect(url_for('business.list_services', business_id=business_id))
+        # Redirect owner back to their business owner view page
+        return redirect(url_for('owner_business.view_business', business_id=business_id))
         
     except Exception as e:
         flash(f'Error creating service: {str(e)}', 'danger')
@@ -246,7 +291,8 @@ def update_service(service_id):
             'name': request.form.get('name'),
             'description': request.form.get('description'),
             'price': float(request.form.get('price')),
-            'duration_minutes': int(request.form.get('duration_minutes'))
+            'duration_minutes': int(request.form.get('duration_minutes')),
+            'is_active': 'is_active' in request.form  # Checkbox is present only when checked
         }
         
         business_controller.update_service(service_id, data)
